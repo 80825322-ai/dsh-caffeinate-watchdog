@@ -1,0 +1,4 @@
+# dsh-caffeinate-watchdog bundle 声明：insert 到宿主组合的插件行。
+- insert:
+    - id: dsh-caffeinate-watchdog
+      name: dsh-caffeinate-watchdog
