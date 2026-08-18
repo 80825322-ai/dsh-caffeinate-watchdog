@@ -16,6 +16,7 @@ Thumbs.db
 
 # DSH / harness 本地文件（不入库）
 *.local.json
+.dsh-file-claim/
 
 # 测试产物
 coverage/
