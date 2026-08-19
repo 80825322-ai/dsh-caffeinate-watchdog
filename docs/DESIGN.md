@@ -18,6 +18,7 @@ macOS 在长时间无操作后会进入空闲睡眠，导致正在运行的 DSH 
 │  ├─ 60s 定时安全检查，与实际 agent 列表对账              │
 │  ├─ spawn/terminate caffeinate 子进程                   │
 │  ├─ sudo -n pmset 合盖模式控制                          │
+│  ├─ settings 服务注册命名空间（caffeinate-watchdog）    │
 │  └─ webServer HTTP 路由 /caffeinate/api/*（供 Client）  │
 │                       ▲                                │
 │              fetch('/caffeinate/api/...')               │
@@ -75,16 +76,29 @@ sudo -n /usr/bin/pmset -a disablesleep 0
 
 ### 4. 设置与通信
 
-- 设置值（enabled / idleSleep / displaySleep / clamshell）持久化到 `~/.dsh/caffeinate-watchdog.json`
-  - 启动时 `loadSettings()` 读取（文件缺失/损坏时回退默认值）
-  - `setSettings` 变更时 `saveSettings()` 同步写盘（0600 权限）
-  - 路径跟随 `DSH_HOME` 环境变量，默认 `<home>/.dsh/`
+- **设置存储：宿主 settings 服务（统一 settings.yaml）**（v0.3.0 起替代独立 JSON 文件）
+  - 插件向 `ctx.get('settings')`（可选服务）注册命名空间 `caffeinate-watchdog`，schema 用 schemastery 声明四布尔开关及默认值：
+    ```js
+    var Schema = z.object({
+      enabled: z.boolean().default(true),      // 总开关
+      idleSleep: z.boolean().default(true),    // caffeinate -i
+      displaySleep: z.boolean().default(true), // caffeinate -d
+      clamshell: z.boolean().default(false),   // pmset 合盖
+    })
+    var scope = settingsSvc.register('caffeinate-watchdog', Schema)
+    ```
+  - **读取**：`scope.get()`——宿主按「schema 默认值 → base 层 → user 层」解析，缺失字段自动回默认值（等价于旧的 DEFAULTS 兜底，但由 schema 承担）
+  - **写入**：`scope.update(patch)`——宿主校验（类型不符在持久化前拒绝）→ 合并 user 层 → 落盘 `<DSH_HOME>/settings.yaml` 的 `caffeinate-watchdog:` 段 → 提交并广播 `settings/updated`
+  - **外部变更同步**：`scope.watch()` 监听提交，用户直接编辑 settings.yaml 或其他客户端改动时，插件内存态自动跟随并 `syncAll()` 重新对齐 caffeinate/pmset
+  - 与 dsh-better-sidebar（`dsh-better-sidebar:` 段）、llm-pi-ai 等同一套体系：统一文件、统一校验、统一 revision 冲突语义
+  - **降级**：settings 服务在本组合中可选，缺席时 `ctx.get('settings')` 返回 undefined——插件回退纯内存默认值，开关功能仍可用但不持久化（启动日志提示 `settings service unavailable`）
+  - 历史版本（≤0.2.0）曾用独立文件 `~/.dsh/caffeinate-watchdog.json`；v0.3.0 起该文件不再读写，旧值需按下文「迁移」一节手动搬一次
 - **普通插件通信模式**（非动态插件！）：
   - Host 面：`ctx.webServer.register()` 注册 `/caffeinate/api/*` HTTP 路由
   - Client 面：`fetch('/caffeinate/api/<method>')` 调用（POST + JSON body）
   - ⚠️ **不能用** `harness.handle` / `host.call`——那是动态 Cordis 插件（cordis_define 创建）专用 API，普通挂载插件没有 `harness` 全局，引用会导致整个插件树加载失败
   - 方法：`getSettings` / `setSettings` / `getStatus` / `checkSudoers` / `setupSudoers`
-- Client UI 每 5s 轮询 getStatus 刷新状态面板
+- Client UI 每 5s 轮询 getStatus 刷新状态面板（`getStatus.settingsSource` 暴露当前存储来源：`settings:caffeinate-watchdog` 或 `memory`）
 
 ### 5. Client bundle 格式
 
@@ -140,5 +154,19 @@ dsh plugin --profile web add /path/to/dsh-caffeinate-watchdog
 1. 仅 macOS（caffeinate/pmset 为 macOS 内置）
 2. 合盖模式需外接电源 + sudo 免密
 3. sudoers 规则仅限 `/usr/bin/pmset`，最小权限
-4. 设置持久化到 `~/.dsh/caffeinate-watchdog.json`（0600 权限，仅当前用户可读写）
+4. 设置持久化经宿主 settings 服务写入 `<DSH_HOME>/settings.yaml`（0600 权限，与其他插件配置同文件；settings 服务缺席时降级为内存态不落盘）
 5. `-d` 会保持屏幕常亮，长时间无人值守会加速 OLED 老化（LCD 无影响），按需开启
+
+## 从 0.2.x 迁移（v0.3.0 存储切换）
+
+v0.3.0 起设置不再读写独立文件 `~/.dsh/caffeinate-watchdog.json`，改存 `<DSH_HOME>/settings.yaml` 的 `caffeinate-watchdog:` 段。**升级后旧开关值不会自动搬移**（默认值是 enabled/idleSleep/displaySleep=true、clamshell=false），如需保留旧值，手动把旧 JSON 的四个键抄进 settings.yaml：
+
+```yaml
+caffeinate-watchdog:
+  enabled: true
+  idleSleep: true
+  displaySleep: true
+  clamshell: true
+```
+
+改完重启 DSH web 生效；确认无误后可删除旧文件 `~/.dsh/caffeinate-watchdog.json`。

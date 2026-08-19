@@ -87,7 +87,7 @@ pmset -g | grep disablesleep
 1. **仅 macOS**：`caffeinate` / `pmset` 是 macOS 内置命令
 2. **合盖限制**：仅 `caffeinate` 无法突破合盖，必须配合 `pmset disablesleep`
 3. **sudoers 安全**：免密规则仅限 `/usr/bin/pmset` 命令，不影响其他 sudo 操作
-4. **设置持久化**：开关值保存到 `~/.dsh/caffeinate-watchdog.json`（跟随 `DSH_HOME`），重启后自动恢复，无需重新设置
+4. **设置持久化**：开关值经宿主 settings 服务保存到 `~/.dsh/settings.yaml`（跟随 `DSH_HOME`，与其他插件配置同文件），重启后自动恢复，无需重新设置
 
 ## License
 

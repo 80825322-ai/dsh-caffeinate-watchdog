@@ -14,24 +14,25 @@ DSH 的会话是持久化的：每个会话的完整记录（消息、工具调�
 
 ## 2. 设置会不会被重置？
 
-**不会。** 开关值会持久化到 `~/.dsh/caffeinate-watchdog.json`（跟随 `DSH_HOME` 环境变量）：
+**不会。** 开关值经宿主 settings 服务持久化到 `~/.dsh/settings.yaml`（跟随 `DSH_HOME` 环境变量）的 `caffeinate-watchdog:` 段：
 
 - **插件加载**：持久化，随 DSH 每次启动自动加载
-- **开关值**：持久化，重启后从配置文件恢复（总开关 / -i / -d / 合盖 四个值原样保留）
+- **开关值**：持久化，重启后从 settings.yaml 恢复（总开关 / -i / -d / 合盖 四个值原样保留）
 
-配置文件示例（`~/.dsh/caffeinate-watchdog.json`）：
-```json
-{
-  "enabled": true,
-  "idleSleep": true,
-  "displaySleep": true,
-  "clamshell": false
-}
+settings.yaml 中的配置段示例：
+```yaml
+caffeinate-watchdog:
+  enabled: true
+  idleSleep: true
+  displaySleep: true
+  clamshell: false
 ```
 
-在设置页面改动任意开关后立即写入该文件（0600 权限）。如需手动调整或备份，直接编辑这个 JSON 后重启 DSH 即可。
+在设置页面改动任意开关后立即写入该文件。如需手动调整或备份，直接编辑这段 YAML 后重启 DSH 即可（改动经 `settings/updated` 事件被插件实时感知并生效）。
 
-> **实现说明**：动态插件（cordis_define 会话内运行）通过 `settings.documentPath` 同步推导配置目录，再用 subprocess 执行 `sh -c` 读写；永久包（`dsh plugin add` 安装）直接用 Node.js `node:fs` 读写。两者写入同一个文件，路径一致（`<DSH_HOME>/caffeinate-watchdog.json`）。
+> **v0.2.x → v0.3.0 升级注意**：旧版本存独立文件 `~/.dsh/caffeinate-watchdog.json`，v0.3.0 起不再读取。升级后如需保留旧开关值，把旧 JSON 的四个键手动抄进 settings.yaml 的 `caffeinate-watchdog:` 段（详见 DESIGN.md「从 0.2.x 迁移」），确认后可删除旧文件。
+
+> **实现说明**：插件用 schemastery schema 向宿主 settings 服务注册 `caffeinate-watchdog` 命名空间，读写走 `scope.get()` / `scope.update(patch)`——校验、落盘、revision 冲突语义均由宿主承担，与 dsh-better-sidebar 等插件同一套体系。settings 服务缺席的组合自动降级为内存默认值（功能可用、不持久化，启动日志有提示）。
 
 ## 3. 重启 DSH web 和「动态插件 caffe-1」是什么关系？
 
@@ -45,7 +46,7 @@ DSH 的会话是持久化的：每个会话的完整记录（消息、工具调�
 | API | 动态插件 | 永久包 |
 |-----|---------|--------|
 | Host↔Client | `harness.handle` + `host.call` | `ctx.webServer` HTTP 路由 + `fetch` |
-| 文件读写 | `ctx.get('fs')` / subprocess+shell | `node:fs`（Node 模块） |
+| 设置读写 | 宿主 settings 服务（settings.yaml） | 同左（v0.3.0 起；schema 注册命名空间） |
 | Client 格式 | 函数体（沙箱注入 React/host/styles） | `__ModuleLoader__.load` bundle |
 
 > ⚠️ **不要**在永久包里用 `harness.handle` / `host.call`——会抛 `ReferenceError: harness is not defined`，导致**整个插件树加载失败**（曾因此踩坑，修复记录见 DESIGN.md 第 4/5 节）。

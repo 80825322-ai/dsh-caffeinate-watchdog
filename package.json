@@ -1,9 +1,12 @@
 {
   "name": "dsh-caffeinate-watchdog",
   "description": "Agent 运行期间自动防止 macOS 休眠/锁屏；含设置页面（总开关、-i/-d/pmset 可选）、合盖运行（sudoers 免密）、状态指示器。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "main": "./index.mjs",
+  "dependencies": {
+    "schemastery": "^3.18.0"
+  },
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.mjs",

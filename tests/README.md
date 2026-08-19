@@ -36,9 +36,25 @@
 | 关闭合盖 | `clamshell=false` → pmset `SleepDisabled=0` |
 | 总开关联动 | `enabled=false` → 联动关闭合盖（`SleepDisabled=0`） |
 | 恢复 | 重新开启后 `SleepDisabled=1` |
+| settings 落盘（0.3.0+） | `settingsSource=settings:caffeinate-watchdog`；settings.yaml 出现 `caffeinate-watchdog:` 段且值一致 |
 
 > 为什么 host 用集成测试而不是 vitest mock：合盖逻辑依赖 `shouldRun()`（需 agent 活跃）
 > 和真实 subprocess，vitest mock 环境难还原；打真实 HTTP + 查真实 `pmset -g` 更可信。
+
+### 3. settings 存储离线测试 `settings-offline.mjs`（真实 Cordis runtime，无需 DSH 运行）
+
+覆盖 **v0.3.0 存储切换**（宿主 settings 命名空间）：
+
+| 用例 | 验证点 |
+|------|--------|
+| A. 注册与默认值 | settings 服务在场时 `register('caffeinate-watchdog')` 成功，`getSettings` 返回 schema 默认值 |
+| B. 落盘 | `setSettings` → `scope.update` → 临时 settings.yaml 出现 `caffeinate-watchdog:` 段且值一致；`settingsSource=settings:caffeinate-watchdog` |
+| C. 外部变更同步 | provider 层 `publish` 外部改动 → `scope.watch` 触发 → 插件内存跟随（getSettings 反映新值） |
+| D. 缺席降级 | `ctx.get('settings')=undefined` 时回退内存默认值不崩，`setSettings` 仅改内存，`settingsSource=memory` |
+
+> 测试环境是**真实** harness 的 Cordis Context + 真实 `SettingsProvider` 基类（自定义文件
+> provider 子类做 load/persist/publish），不是 mock——校验、revision、watch 语义都走宿主真代码。
+> 已做突变验证：把 `scope.update` 换成裸内存赋值后测试崩溃拦截，恢复后全绿。
 
 ## 如何运行
 
@@ -66,6 +82,13 @@ node tests/host-smoke.mjs
 ```
 
 会真实切换 pmset disablesleep 并验证，结束后恢复默认（合盖开启）。
+
+### settings 存储离线测试（无需 DSH 运行，用 harness 真实 Cordis/settings）
+
+```bash
+pnpm install   # 首次需装 schemastery
+node tests/settings-offline.mjs
+```
 
 ## 突变测试（验证测试有效性）
 

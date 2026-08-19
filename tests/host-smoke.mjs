@@ -9,10 +9,16 @@
 //   3. setSettings clamshell 开/关：联动 pmset disablesleep 1/0
 //   4. 总开关关闭 → 联动关闭合盖
 //   5. 系统层验证：pmset -g 的 SleepDisabled 实际值
+// 覆盖（2026-08-19 存储切至 settings 服务）：
+//   6. settingsSource = settings:caffeinate-watchdog（宿主 settings 命名空间生效）
+//   7. setSettings 后 ~/.dsh/settings.yaml 出现 caffeinate-watchdog: 段且值一致
 //
 // 运行：node tests/host-smoke.mjs
 
 import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 const BASE = 'http://127.0.0.1:3080/caffeinate/api'
 let failures = 0
@@ -80,6 +86,32 @@ await api('setSettings', { enabled: true, clamshell: true })
 await new Promise(r => setTimeout(r, 1500))
 const sleepRestore = pmsetSleepDisabled()
 check('恢复后 SleepDisabled=1', sleepRestore === '1', '实际=' + sleepRestore)
+
+console.log('== 7. settings.yaml 落盘（settings 服务命名空间）==')
+const stFinal = await api('getStatus')
+check('settingsSource=settings:caffeinate-watchdog', stFinal.settingsSource === 'settings:caffeinate-watchdog', JSON.stringify(stFinal))
+const settingsYamlPath = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'settings.yaml')
+let sectionLine = null
+let inSection = false
+try {
+  const lines = readFileSync(settingsYamlPath, 'utf8').split('\n')
+  for (const line of lines) {
+    if (/^caffeinate-watchdog:\s*$/.test(line)) { inSection = true; continue }
+    if (inSection && /^\S/.test(line)) break // 下一个顶层键，段结束
+    if (inSection && /^\s{2}clamshell:\s*(\S+)/.test(line)) {
+      sectionLine = line.trim()
+      break
+    }
+  }
+} catch (e) {
+  sectionLine = null
+}
+check('settings.yaml 含 caffeinate-watchdog 段且 clamshell=true', sectionLine === 'clamshell: true', '实际=' + JSON.stringify(sectionLine))
+
+// 恢复用户原始设置
+if (typeof settings0.enabled === 'boolean') {
+  await api('setSettings', { enabled: settings0.enabled, idleSleep: settings0.idleSleep, displaySleep: settings0.displaySleep, clamshell: settings0.clamshell })
+}
 
 console.log('')
 if (failures > 0) {

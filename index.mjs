@@ -7,7 +7,9 @@
 //   4. 可选合盖不睡眠：通过 sudo pmset disablesleep 实现（需 sudoers 免密配置）
 //   5. caffeinate 意外退出时自动重启；每 60 秒安全检查修正状态漂移
 //   6. 通过 webServer HTTP 路由提供设置读写/状态查询接口（Client 用 fetch 调用）
-//   7. 设置持久化：写入 <DSH_HOME>/caffeinate-watchdog.json，重启后恢复
+//   7. 设置持久化：注册宿主 settings 命名空间 caffeinate-watchdog，由 settings
+//      服务统一落到 <DSH_HOME>/settings.yaml（与 dsh-better-sidebar 等插件一致），
+//      重启后自动恢复；settings 服务缺席时回退内存默认值（功能可用，不落盘）
 //
 // 注意：本文件是【普通 Cordis 插件】（通过 dsh plugin add 挂载），
 // 不能使用动态插件专用 API（harness / host.call）。Host↔Client 通信
@@ -15,35 +17,28 @@
 //
 // 仅 macOS 有效（caffeinate / pmset 是 macOS 内置命令）。
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { homedir } from 'node:os'
+import z from 'schemastery'
 
-const DEFAULTS = { enabled: true, idleSleep: true, displaySleep: true, clamshell: false }
-const CONFIG_PATH = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'caffeinate-watchdog.json')
-
-function loadSettings() {
-  try {
-    const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))
-    return { ...DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) }
-  } catch {
-    return { ...DEFAULTS }
-  }
-}
-
-function saveSettings(settings) {
-  try {
-    mkdirSync(dirname(CONFIG_PATH), { recursive: true })
-    writeFileSync(CONFIG_PATH, JSON.stringify(settings, null, 2), { mode: 0o600 })
-  } catch (e) {
-    console.log('[caffeinate-watchdog] config save failed: ' + (e && e.message || String(e)))
-  }
-}
+// settings 命名空间（小写 kebab-case，与插件短名一致；重复注册会 loud fail）
+var NS = 'caffeinate-watchdog'
+// schema：四布尔开关 + 默认值（宿主校验并据此生成默认 section）
+var Schema = z.object({
+  enabled: z.boolean().default(true),
+  idleSleep: z.boolean().default(true),
+  displaySleep: z.boolean().default(true),
+  clamshell: z.boolean().default(false),
+})
 
 export default {
   inject: ['subprocess', 'agents', 'timer', 'webServer'],
   apply(ctx) {
-    var settings = loadSettings()
+    // settings 服务在本组合中为可选服务：在场则注册命名空间拿 owner scope，
+    // 缺席则回退纯内存默认值（开关仍工作，仅不持久化）。
+    var settingsSvc = ctx.get('settings')
+    var scope = settingsSvc !== undefined ? settingsSvc.register(NS, Schema) : null
+    var settings = scope !== null
+      ? scope.get()
+      : { enabled: true, idleSleep: true, displaySleep: true, clamshell: false }
 
     var runningAgents = new Set()
     var caffeinateHandle = null
@@ -53,6 +48,21 @@ export default {
 
     function log(msg) {
       console.log('[caffeinate-watchdog] ' + msg)
+    }
+
+    if (scope === null) log('settings service unavailable — defaults in memory only, changes will not persist')
+    else log('settings namespace "' + NS + '" registered (persisted via settings service to settings.yaml)')
+
+    // 外部改动（如用户直接编辑 settings.yaml 触发 settings/updated）时同步生效
+    if (scope !== null) {
+      scope.watch(function (next) {
+        var prev = settings
+        settings = next
+        if (JSON.stringify(prev) !== JSON.stringify(next)) {
+          log('settings changed: ' + JSON.stringify(next))
+          syncAll()
+        }
+      })
     }
 
     function buildFlags() {
@@ -281,17 +291,34 @@ export default {
             sendJson(res, 200, { enabled: settings.enabled, idleSleep: settings.idleSleep, displaySleep: settings.displaySleep, clamshell: settings.clamshell })
           } else if (method === 'setSettings') {
             readBody(req, function (args) {
-              var prev = JSON.stringify(settings)
-              if (args && typeof args.enabled === 'boolean') settings.enabled = args.enabled
-              if (args && typeof args.idleSleep === 'boolean') settings.idleSleep = args.idleSleep
-              if (args && typeof args.displaySleep === 'boolean') settings.displaySleep = args.displaySleep
-              if (args && typeof args.clamshell === 'boolean') settings.clamshell = args.clamshell
-              if (JSON.stringify(settings) !== prev) {
-                log('settings updated: ' + JSON.stringify(settings))
-                saveSettings(settings)
-                syncAll()
+              var patch = {}
+              if (args && typeof args.enabled === 'boolean') patch.enabled = args.enabled
+              if (args && typeof args.idleSleep === 'boolean') patch.idleSleep = args.idleSleep
+              if (args && typeof args.displaySleep === 'boolean') patch.displaySleep = args.displaySleep
+              if (args && typeof args.clamshell === 'boolean') patch.clamshell = args.clamshell
+              var respond = function () {
+                sendJson(res, 200, { enabled: settings.enabled, idleSleep: settings.idleSleep, displaySleep: settings.displaySleep, clamshell: settings.clamshell })
               }
-              sendJson(res, 200, { enabled: settings.enabled, idleSleep: settings.idleSleep, displaySleep: settings.displaySleep, clamshell: settings.clamshell })
+              if (Object.keys(patch).length === 0) {
+                respond()
+                return
+              }
+              if (scope !== null) {
+                // 宿主路径：update 校验 + 持久化 + 提交，watch 回调里统一 syncAll
+                scope.update(patch).then(respond, function (e) {
+                  log('settings update failed: ' + (e && e.message || String(e)))
+                  respond()
+                })
+              } else {
+                // 降级路径：settings 服务缺席，仅改内存
+                var prev = JSON.stringify(settings)
+                for (var k in patch) settings[k] = patch[k]
+                if (JSON.stringify(settings) !== prev) {
+                  log('settings updated (memory only): ' + JSON.stringify(settings))
+                  syncAll()
+                }
+                respond()
+              }
             })
           } else if (method === 'getStatus') {
             sendJson(res, 200, {
@@ -300,7 +327,7 @@ export default {
               caffeinateFlags: currentFlags,
               clamshellActive: clamshellActive,
               runningAgents: runningAgents.size,
-              configPath: CONFIG_PATH,
+              settingsSource: scope !== null ? 'settings:' + NS : 'memory',
             })
           } else if (method === 'checkSudoers') {
             var r = await runCmd(['sudo', '-n', '/usr/bin/pmset', '-g'], 5000)
